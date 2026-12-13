@@ -1,0 +1,49 @@
+name: RDB restore pilot
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rdb-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Pull pinned image and run RDB pilot
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/rdb-pilot.log"
+          # Echo the log at step exit without wrapping the pilot in a pipeline
+          # or replacing the exit status of the failing command.
+          trap 'cat "$log"' EXIT
+          (
+            unset DOCKER_HOST DOCKER_CONTEXT
+            endpoint=$(docker --context default context inspect default --format '{{.Endpoints.docker.Host}}')
+            if [[ "$endpoint" != unix:///var/run/docker.sock || ! -S /var/run/docker.sock ]]; then
+              echo "Expected local Docker at unix:///var/run/docker.sock (context endpoint: $endpoint)" >&2
+              exit 1
+            fi
+
+            image=$(sed -nE 's#^[[:space:]]*image[[:space:]]*=[[:space:]]*"(valkey/valkey:[^"[:space:]]+@sha256:[0-9a-f]{64})"[[:space:]]*$#\1#p' main.tf)
+            if [[ -z "$image" || "$image" == *$'\n'* ]]; then
+              echo 'Expected exactly one digest-pinned Valkey image in main.tf' >&2
+              exit 1
+            fi
+            printf 'Pulling %s\n' "$image"
+            docker --context default pull "$image"
+            python3 -u -B pilots/valkey_backup_restore.py --context default
+          ) >"$log" 2>&1
+
+      - name: Upload RDB pilot text log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rdb-pilot-log
+          path: ${{ runner.temp }}/rdb-pilot.log
+          if-no-files-found: error
